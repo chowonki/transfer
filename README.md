@@ -48,6 +48,7 @@ Visual Studio에서 `HanaTransfer.vcxproj`를 열어 `Release | x64`로 빌드�
 - `app.manifest` — 고해상도(DPI) 화면 대응
 - `Launcher/` — 단일 파일 실행기 (C, 정적 링크)
 - `scripts/pack.ps1` — 앱 + 런타임 DLL을 실행기에 넣어 `dist\HanaTransfer.exe`를 만들어요
+- `assets/app.ico` — 아이콘 (`assets/make_icon.py transfer assets/app.ico`로 다시 만들 수 있어요)
 
 ## 릴리스
 `VERSION` 파일의 버전을 올려 main에 올리면 GitHub Actions가 빌드해서 `v버전` 릴리스를 만들어요.

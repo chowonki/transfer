@@ -391,6 +391,7 @@ public:
         ClientSize = System::Drawing::Size(1100, 700);
         MinimumSize = System::Drawing::Size(820, 520);
         StartPosition = FormStartPosition::CenterScreen;
+        try { this->Icon = System::Drawing::Icon::ExtractAssociatedIcon(Application::ExecutablePath); } catch (Exception^) {}
         BuildGrid();
         BuildLayout();
         UpdateSummary();
