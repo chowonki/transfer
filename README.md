@@ -41,3 +41,6 @@ Visual Studio에서 `HanaTransfer.vcxproj`를 열어 `Release | x64`로 빌드�
 - `Main.cpp` — 규칙·텍스트 해석·엑셀 작성·화면 전부
 - `HanaTransfer.vcxproj` — C++/CLI 프로젝트 (/clr, .NET Framework 4.8)
 - `app.manifest` — 고해상도(DPI) 화면 대응
+
+## 릴리스
+`VERSION` 파일의 버전을 올려 main에 올리면 GitHub Actions가 빌드해서 `v버전` 릴리스를 만들어요.

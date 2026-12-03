@@ -1,9 +1,11 @@
 name: Build & Release
 
-# 태그(v*)를 올리거나 Actions 화면에서 직접 실행할 때만 빌드해요.
+# main의 VERSION 파일이 바뀌면 빌드하고 v{VERSION} 릴리스를 만들어요.
+# (Actions 화면에서 직접 실행하면 빌드만 하고 결과는 Artifacts로 받아요.)
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['VERSION']
   workflow_dispatch:
 
 permissions:
@@ -41,7 +43,7 @@ jobs:
           path: HanaTransfer-win-x64.zip
 
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
@@ -52,4 +54,5 @@ jobs:
           - 압축을 풀고 HanaTransfer.exe를 실행해요 (Windows 10/11, .NET Framework 4.8).
           - WorkTool 웹판과 같은 규칙: 1억 초과 자동 분할, 최대 100건, 은행 코드표 이름, 파일명 규칙.
           "@
-          gh release create $env:GITHUB_REF_NAME HanaTransfer-win-x64.zip --title "하나은행 이체파일 생성기 $env:GITHUB_REF_NAME" --notes $notes
+          $tag = 'v' + (Get-Content VERSION -Raw).Trim()
+          gh release create $tag HanaTransfer-win-x64.zip --target $env:GITHUB_SHA --title "하나은행 이체파일 생성기 $tag" --notes $notes
