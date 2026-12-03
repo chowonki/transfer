@@ -22,25 +22,28 @@ jobs:
       - name: Build
         run: msbuild HanaTransfer.vcxproj /p:Configuration=Release /p:Platform=x64 /m /v:m
 
-      - name: Package
+      - name: Pack single exe
+        shell: pwsh
+        run: ./scripts/pack.ps1
+
+      - name: Smoke test
         shell: pwsh
         run: |
-          New-Item -ItemType Directory dist | Out-Null
-          Copy-Item bin\Release\HanaTransfer.exe dist\
-          Copy-Item README.md dist\
-          # C++/CLI 실행 파일이 쓰는 VC++ 런타임 DLL을 옆에 넣어서 따로 설치하지 않아도 되게 해요.
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          $crt = Get-ChildItem "$vs\VC\Redist\MSVC" -Recurse -Directory -Filter Microsoft.VC143.CRT |
-                 Where-Object { $_.FullName -match '\\x64\\' -and $_.FullName -notmatch 'onecore|spectre|debug' } |
-                 Select-Object -First 1
-          if ($crt) { Copy-Item "$($crt.FullName)\*.dll" dist\ } else { Write-Warning 'VC++ 런타임 폴더를 찾지 못했어요.' }
-          Get-ChildItem dist
-          Compress-Archive dist\* HanaTransfer-win-x64.zip
+          $p = Start-Process dist\HanaTransfer.exe -PassThru
+          $p.WaitForExit(30000) | Out-Null
+          Start-Sleep 8
+          $app = Get-Process HanaTransferApp -ErrorAction SilentlyContinue
+          Get-ChildItem "$env:LOCALAPPDATA\HanaTransfer" -Recurse | Format-Table FullName, Length
+          if (-not $app) { throw '앱이 실행되지 않았어요.' }
+          if ($app.HasExited) { throw "앱이 바로 꺼졌어요: $($app.ExitCode)" }
+          Write-Host "실행 확인: $($app.MainWindowTitle)"
+          $app | Stop-Process -Force
+          (Get-Item dist\HanaTransfer.exe).Length
 
       - uses: actions/upload-artifact@v4
         with:
-          name: HanaTransfer-win-x64
-          path: HanaTransfer-win-x64.zip
+          name: HanaTransfer
+          path: dist/HanaTransfer.exe
 
       - name: Release
         if: github.event_name == 'push'
@@ -51,8 +54,8 @@ jobs:
           $notes = @"
           하나은행 기업뱅킹 [다계좌이체] 업로드용 엑셀(.xlsx)을 만드는 Windows 프로그램이에요.
 
-          - 압축을 풀고 HanaTransfer.exe를 실행해요 (Windows 10/11, .NET Framework 4.8).
+          - HanaTransfer.exe 하나만 받아서 실행하면 돼요 (Windows 10/11, .NET Framework 4.8).
           - WorkTool 웹판과 같은 규칙: 1억 초과 자동 분할, 최대 100건, 은행 코드표 이름, 파일명 규칙.
           "@
           $tag = 'v' + (Get-Content VERSION -Raw).Trim()
-          gh release create $tag HanaTransfer-win-x64.zip --target $env:GITHUB_SHA --title "하나은행 이체파일 생성기 $tag" --notes $notes
+          gh release create $tag dist\HanaTransfer.exe --target $env:GITHUB_SHA --title "하나은행 이체파일 생성기 $tag" --notes $notes

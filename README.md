@@ -33,7 +33,12 @@ WorkTool 웹판의 이체파일 규칙을 그대로 따르는 간단한 Windows 
 ```bat
 build.bat
 ```
-결과: `bin\Release\HanaTransfer.exe` (.NET Framework 4.8이 깔린 Windows 10/11에서 바로 실행)
+결과: `dist\HanaTransfer.exe` — 이 파일 하나만 있으면 돼요 (Windows 10/11, .NET Framework 4.8).
+
+### 단일 파일 구조
+C++/CLI 프로그램은 VC++ 런타임을 정적으로 넣을 수 없어서, 작은 실행기(`Launcher/`, 런타임 정적 링크)가
+앱(`HanaTransferApp.exe`)과 VC++ 런타임 DLL을 안에 품고 있어요. 처음 실행할 때
+`%LOCALAPPDATA%\HanaTransfer\<버전>`에 풀고 실행하며, 다음부터는 바로 실행해요. 예전 버전 폴더는 자동으로 지워요.
 
 Visual Studio에서 `HanaTransfer.vcxproj`를 열어 `Release | x64`로 빌드해도 돼요.
 
@@ -41,6 +46,8 @@ Visual Studio에서 `HanaTransfer.vcxproj`를 열어 `Release | x64`로 빌드�
 - `Main.cpp` — 규칙·텍스트 해석·엑셀 작성·화면 전부
 - `HanaTransfer.vcxproj` — C++/CLI 프로젝트 (/clr, .NET Framework 4.8)
 - `app.manifest` — 고해상도(DPI) 화면 대응
+- `Launcher/` — 단일 파일 실행기 (C, 정적 링크)
+- `scripts/pack.ps1` — 앱 + 런타임 DLL을 실행기에 넣어 `dist\HanaTransfer.exe`를 만들어요
 
 ## 릴리스
 `VERSION` 파일의 버전을 올려 main에 올리면 GitHub Actions가 빌드해서 `v버전` 릴리스를 만들어요.

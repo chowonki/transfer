@@ -14,4 +14,5 @@ if not defined MSBUILD (
 "%MSBUILD%" "%~dp0HanaTransfer.vcxproj" /p:Configuration=Release /p:Platform=x64 /m /v:m
 if errorlevel 1 exit /b 1
 echo.
-echo 완료: %~dp0bin\Release\HanaTransfer.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\pack.ps1"
+if errorlevel 1 exit /b 1
