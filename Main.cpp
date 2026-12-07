@@ -375,7 +375,7 @@ public ref class MainForm : public Form {
     literal int C_IN = 6;
     literal int C_STATE = 7;
 
-    TextBox^ input;
+    RichTextBox^ input;
     DataGridView^ grid;
     ToolStripStatusLabel^ summary;
     bool busy;
@@ -416,10 +416,10 @@ private:
         top->Height = 170;
         top->Padding = System::Windows::Forms::Padding(10, 8, 10, 4);
 
-        input = gcnew TextBox();
-        input->Multiline = true;
-        input->ScrollBars = ScrollBars::Vertical;
-        input->AcceptsReturn = true;
+        input = gcnew RichTextBox();
+        input->ScrollBars = RichTextBoxScrollBars::Vertical;
+        input->DetectUrls = false;
+        input->MaxLength = 32767;
         input->AcceptsTab = true;
         input->Dock = DockStyle::Fill;
         input->Font = gcnew System::Drawing::Font(L"맑은 고딕", 9.75f);
@@ -521,6 +521,7 @@ private:
         grid->Columns->Add(TextCol(L"입금통장표시", 13));
         grid->Columns->Add(state);
 
+        grid->CellDoubleClick += gcnew DataGridViewCellEventHandler(this, &MainForm::OnCellDoubleClick);
         grid->CellValueChanged += gcnew DataGridViewCellEventHandler(this, &MainForm::OnCellChanged);
         grid->CurrentCellDirtyStateChanged += gcnew EventHandler(this, &MainForm::OnDirty);
         grid->DataError += gcnew DataGridViewDataErrorEventHandler(this, &MainForm::OnDataError);
@@ -717,7 +718,11 @@ private:
 
     // ── 이벤트 ──
     void OnParse(Object^, EventArgs^) {
-        List<Item^>^ items = TextParser::Parse(input->Text);
+        AddParsedInput(input->Text);
+    }
+
+    void AddParsedInput(String^ text) {
+        List<Item^>^ items = TextParser::Parse(text);
         if (!items->Count) {
             MessageBox::Show(this, L"은행·계좌번호·금액을 찾지 못했어요.\r\n원문을 확인하거나 [+ 행 추가]로 직접 넣어 주세요.",
                              Text, MessageBoxButtons::OK, MessageBoxIcon::Information);
@@ -832,11 +837,39 @@ private:
 
     void OnDataError(Object^, DataGridViewDataErrorEventArgs^ e) { e->ThrowException = false; }
 
+    void OnCellDoubleClick(Object^, DataGridViewCellEventArgs^ e) {
+        if (e->RowIndex < 0 || e->ColumnIndex < 0) return;
+        Object^ value = grid->Rows[e->RowIndex]->Cells[e->ColumnIndex]->Value;
+        String^ text = value == nullptr ? String::Empty : value->ToString();
+        if (String::IsNullOrEmpty(text)) return;
+
+        UpdateSummary();
+        try {
+            Clipboard::SetText(text);
+            summary->Text += L"  ·  셀 값을 복사했어요.";
+        } catch (System::Runtime::InteropServices::ExternalException^) {
+            summary->Text += L"  ·  복사하지 못했어요. 다시 시도해 주세요.";
+        }
+    }
+
     void OnGridKeyDown(Object^, KeyEventArgs^ e) {
         if (grid->IsCurrentCellInEditMode) return;
         if (e->Control && e->KeyCode == Keys::V) {          // 표에 바로 붙여넣기
-            if (Clipboard::ContainsText()) { input->Text = Clipboard::GetText(); OnParse(nullptr, nullptr); }
-            e->Handled = true;
+            e->SuppressKeyPress = true;
+            DataFormats::Format^ richText = DataFormats::GetFormat(DataFormats::Rtf);
+            bool hasRichText = input->CanPaste(richText);
+            bool hasPlainText = Clipboard::ContainsText();
+            if (!hasRichText && !hasPlainText) return;
+
+            // Use the clipboard's tab-separated text for Excel rows when available.
+            String^ plainText = hasPlainText ? Clipboard::GetText() : nullptr;
+            if (hasRichText) {
+                input->SelectAll();
+                input->Paste(richText);
+            } else {
+                input->Text = plainText;
+            }
+            AddParsedInput(String::IsNullOrEmpty(plainText) ? input->Text : plainText);
         } else if (e->KeyCode == Keys::Delete) {
             DataGridViewCell^ c = grid->CurrentCell;
             if (c != nullptr && !c->ReadOnly && c->ColumnIndex != C_BANK) {
