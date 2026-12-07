@@ -380,6 +380,8 @@ public ref class MainForm : public Form {
     ToolStripStatusLabel^ summary;
     bool busy;
     bool pending;
+    Button^ undoDelete;
+    SortedDictionary<int, DataGridViewRow^>^ deletedRows = gcnew SortedDictionary<int, DataGridViewRow^>();
     int groupSeq;
     int errorCount, reviewCount;
 
@@ -456,6 +458,9 @@ private:
         bar->Controls->Add(MakeButton(L"+ 행 추가", gcnew EventHandler(this, &MainForm::OnAddRow)));
         bar->Controls->Add(MakeButton(L"선택 삭제", gcnew EventHandler(this, &MainForm::OnDeleteRows)));
         bar->Controls->Add(MakeButton(L"전체 지우기", gcnew EventHandler(this, &MainForm::OnClearAll)));
+        undoDelete = MakeButton(L"삭제 되돌리기", gcnew EventHandler(this, &MainForm::OnUndoDelete));
+        undoDelete->Enabled = false;
+        bar->Controls->Add(undoDelete);
         Button^ save = MakeButton(L"③ 엑셀 저장 (.xlsx)", gcnew EventHandler(this, &MainForm::OnSave));
         save->Font = gcnew System::Drawing::Font(Font, FontStyle::Bold);
         save->Margin = System::Windows::Forms::Padding(24, 0, 0, 6);
@@ -767,9 +772,28 @@ private:
         grid->EndEdit();
         busy = true;
         try {
+            deletedRows->Clear();
+            for each (int index in idx) deletedRows->Add(index, grid->Rows[index]);
+            undoDelete->Enabled = true;
             List<int>^ list = gcnew List<int>(idx);
             for (int i = list->Count - 1; i >= 0; --i)
                 if (list[i] >= 0 && list[i] < grid->Rows->Count) grid->Rows->RemoveAt(list[i]);
+        } finally { busy = false; }
+        RefreshAll();
+    }
+
+    void OnUndoDelete(Object^, EventArgs^) {
+        grid->EndEdit();
+        if (grid->Rows->Count + deletedRows->Count > Rules::MAX_ROWS) {
+            MessageBox::Show(this, L"삭제한 행을 복원하면 100건을 초과해요.", Text);
+            return;
+        }
+        busy = true;
+        try {
+            for each (KeyValuePair<int, DataGridViewRow^> entry in deletedRows)
+                grid->Rows->Insert(Math::Min(entry.Key, grid->Rows->Count), entry.Value);
+            deletedRows->Clear();
+            undoDelete->Enabled = false;
         } finally { busy = false; }
         RefreshAll();
     }
@@ -778,6 +802,10 @@ private:
         if (!grid->Rows->Count) return;
         if (MessageBox::Show(this, L"표의 모든 줄을 지울까요?", Text, MessageBoxButtons::YesNo, MessageBoxIcon::Question)
             != System::Windows::Forms::DialogResult::Yes) return;
+        grid->EndEdit();
+        deletedRows->Clear();
+        for each (DataGridViewRow^ row in grid->Rows) deletedRows->Add(row->Index, row);
+        undoDelete->Enabled = true;
         grid->Rows->Clear();
         RefreshAll();
     }
