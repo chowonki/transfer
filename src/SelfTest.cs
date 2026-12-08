@@ -78,6 +78,26 @@ namespace HanaTransfer
                     string wb = new StreamReader(zip.GetEntry("xl/workbook.xml").Open(), Encoding.UTF8).ReadToEnd();
                     Expect(wb.Contains("name=\"이체검토\""), "엑셀: 시트 이름");
                 }
+
+                // 작업 보관: 암호화 → 복원
+                var work = new List<WorkRow>
+                {
+                    new WorkRow { Bank = "국민", Account = "0012345678", Amount = "100,000,000", Plate = "12가3456", OutMemo = "12가3456", InMemo = "탭\t메모", Group = "g3" },
+                    new WorkRow { Bank = "", Account = "", Amount = "", Plate = "", OutMemo = "", InMemo = "" },
+                };
+                byte[] sealedWork = Store.Protect(Store.Serialize(work));
+                Expect(!Encoding.UTF8.GetString(sealedWork).Contains("0012345678"), "작업 보관: 계좌번호가 그대로 남지 않음");
+                var back = Store.Deserialize(Store.Unprotect(sealedWork));
+                Expect(back.Count == 2 && back[0].Account == "0012345678" && back[0].Group == "g3" && back[0].InMemo == "탭 메모" && back[1].Group == null, "작업 보관: 복원");
+
+                // 저장한 이체 기록: 지문만 남고 7일이 지나면 지워져요
+                string fp = Store.Fingerprint("국민", "0012345678", 100_000_000);
+                Expect(fp.Length == 24 && !fp.Contains("0012345678"), "이체 지문: 계좌번호가 드러나지 않음");
+                Expect(fp != Store.Fingerprint("국민", "0012345678", 100_000_001) && fp != Store.Fingerprint("신한", "0012345678", 100_000_000), "이체 지문: 금액·은행이 다르면 다름");
+                var today = new DateTime(2026, 12, 8);
+                var hist = Store.ParseHistory("2026-12-01\told\n2026-12-02\tkeep\n2026-12-07\t" + fp + "\n2026-12-03\t" + fp + "\n깨진 줄", today);
+                Expect(!hist.ContainsKey("old") && hist.ContainsKey("keep") && hist[fp] == new DateTime(2026, 12, 7), "이체 기록: 7일 보관·최근 날짜");
+                Expect(Store.ParseHistory(Store.FormatHistory(hist), today).Count == 2, "이체 기록: 다시 읽기");
             }
             catch (Exception ex) { Expect(false, "예외: " + ex); }
             Log.AppendLine($"실패 {failures}건");

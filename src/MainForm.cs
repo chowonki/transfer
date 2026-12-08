@@ -19,8 +19,9 @@ namespace HanaTransfer
         ToolStripStatusLabel summary;
         Button undoDelete;
         readonly SortedDictionary<int, DataGridViewRow> deletedRows = new SortedDictionary<int, DataGridViewRow>();
-        bool busy, pending;
+        bool busy, pending, dirty;
         int groupSeq, errorCount, reviewCount;
+        readonly Dictionary<string, DateTime> history = Store.LoadHistory();
 
         public MainForm()
         {
@@ -34,6 +35,51 @@ namespace HanaTransfer
             BuildGrid();
             BuildLayout();
             UpdateSummary();
+            Shown += (s, e) => OfferRestore();
+            FormClosing += OnFormClosing;
+        }
+
+        // ───────────── 작업 보관·복원 ─────────────
+        List<WorkRow> CurrentWork() => grid.Rows.Cast<DataGridViewRow>().Select(r => new WorkRow
+        {
+            Bank = Cell(r, CBank), Account = Cell(r, CAcc), Amount = Cell(r, CAmt), Plate = Cell(r, CPlate),
+            OutMemo = Cell(r, COut), InMemo = Cell(r, CIn), Group = Group(r),
+        }).ToList();
+
+        void OfferRestore()
+        {
+            var rows = Store.LoadWork();
+            if (rows.Count == 0) return;
+            if (MessageBox.Show(this, $"저장하지 않고 닫은 작업({rows.Count}건)이 있어요. 이어서 할까요?\r\n\r\n[아니요]를 누르면 지워요.", Text,
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            {
+                Store.ClearWork();
+                return;
+            }
+            busy = true;
+            try
+            {
+                foreach (var w in rows.Take(Rules.MaxRows))
+                {
+                    int i = grid.Rows.Add("", Rules.IsBankName(w.Bank) ? w.Bank : null, w.Account, w.Amount, w.Plate, w.OutMemo, w.InMemo, "");
+                    grid.Rows[i].Tag = w.Group;
+                    if (w.Group != null && w.Group.StartsWith("g") && int.TryParse(w.Group.Substring(1), out int n)) groupSeq = Math.Max(groupSeq, n);
+                }
+            }
+            finally { busy = false; }
+            RefreshAll();
+            summary.Text += "  ·  이전 작업을 불러왔어요.";
+        }
+
+        void OnFormClosing(object sender, FormClosingEventArgs e)
+        {
+            grid.EndEdit();
+            if (!dirty || grid.Rows.Count == 0) return;
+            if (MessageBox.Show(this, $"엑셀로 저장하지 않은 이체 {grid.Rows.Count}건이 있어요. 닫을까요?\r\n\r\n다음에 열면 이어서 할 수 있어요.", Text,
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                e.Cancel = true;
+            else
+                Store.SaveWork(CurrentWork());
         }
 
         // ───────────── 화면 구성 ─────────────
@@ -161,6 +207,8 @@ namespace HanaTransfer
             busy = true;
             try { Normalize(); SplitLarge(); ValidateRows(); }
             finally { busy = false; }
+            dirty = grid.Rows.Count > 0;
+            Store.SaveWork(CurrentWork());
             UpdateSummary();
         }
 
@@ -253,6 +301,8 @@ namespace HanaTransfer
                 }
                 if (sameAll) reviews.Add("같은 계좌·같은 금액 중복 · 두 번 송금 주의");
                 else if (sameAcc) reviews.Add("같은 계좌 중복");
+                if (a > 0 && Rules.IsBankName(bank) && acc.Length > 0 && history.TryGetValue(Store.Fingerprint(bank, acc, a), out DateTime savedOn))
+                    reviews.Add($"{savedOn:M/d}에 저장한 파일에 같은 이체 · 두 번 송금 주의");
                 if (g != null) reviews.Add("1억 이상 · 분할 송금");
                 else if (a == Rules.Limit) reviews.Add("1억 이상");
 
@@ -389,7 +439,13 @@ namespace HanaTransfer
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
                 var data = new List<string[]> { new[] { "입금은행", "입금계좌번호", "입금액(원)", "출금통장표시", "입금통장표시", "CMS코드" } };
                 data.AddRange(rows.Select(r => new[] { Cell(r, CBank), Cell(r, CAcc), Rules.ParseAmount(Cell(r, CAmt)).ToString(), Cell(r, COut), Cell(r, CIn), "" }));
-                try { Xlsx.Write(dlg.FileName, data); }
+                try
+                {
+                    Xlsx.Write(dlg.FileName, data);
+                    Store.AddHistory(history, rows.Select(r => Store.Fingerprint(Cell(r, CBank), Cell(r, CAcc), Rules.ParseAmount(Cell(r, CAmt)))));
+                    dirty = false;
+                    Store.ClearWork();
+                }
                 catch (Exception ex)
                 {
                     MessageBox.Show(this, "저장하지 못했어요.\r\n" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
