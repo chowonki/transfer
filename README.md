@@ -1,4 +1,4 @@
-# 하나은행 이체파일 생성기 (C++ WinForms)
+# 하나은행 이체파일 생성기 (C# WinForms)
 
 WorkTool 웹판의 이체파일 규칙을 그대로 따르는 간단한 Windows 프로그램이에요.
 하나은행 기업뱅킹 **[다계좌이체]** 업로드용 `.xlsx`를 만들어요.
@@ -28,27 +28,28 @@ WorkTool 웹판의 이체파일 규칙을 그대로 따르는 간단한 Windows 
 > 형식 확인은 실제 계좌·예금주 확인을 대신하지 않아요.
 
 ## 빌드
-필요: Visual Studio 2022 — **C++를 사용한 데스크톱 개발** + **C++/CLI 지원(v143)** 구성 요소, .NET Framework 4.8 대상 팩
+C# · WinForms · .NET Framework 4.8 (Windows 10/11에 기본으로 들어 있어요). 외부 라이브러리 없이 exe 하나로 동작해요.
+
+필요: [.NET SDK](https://dotnet.microsoft.com/download) (8 이상)
 
 ```bat
 build.bat
 ```
-결과: `dist\HanaTransfer.exe` — 이 파일 하나만 있으면 돼요 (Windows 10/11, .NET Framework 4.8).
+결과: `bin\Release\HanaTransfer.exe`
 
-### 단일 파일 구조
-C++/CLI 프로그램은 VC++ 런타임을 정적으로 넣을 수 없어서, 작은 실행기(`Launcher/`, 런타임 정적 링크)가
-앱(`HanaTransferApp.exe`)과 VC++ 런타임 DLL을 안에 품고 있어요. 처음 실행할 때
-`%LOCALAPPDATA%\HanaTransfer\<버전>`에 풀고 실행하며, 다음부터는 바로 실행해요. 예전 버전 폴더는 자동으로 지워요.
-
-Visual Studio에서 `HanaTransfer.vcxproj`를 열어 `Release | x64`로 빌드해도 돼요.
-
-## 파일
-- `Main.cpp` — 규칙·텍스트 해석·엑셀 작성·화면 전부
-- `HanaTransfer.vcxproj` — C++/CLI 프로젝트 (/clr, .NET Framework 4.8)
-- `app.manifest` — 고해상도(DPI) 화면 대응
-- `Launcher/` — 단일 파일 실행기 (C, 정적 링크)
-- `scripts/pack.ps1` — 앱 + 런타임 DLL을 실행기에 넣어 `dist\HanaTransfer.exe`를 만들어요
-- `assets/app.ico` — 아이콘 (`assets/make_icon.py transfer assets/app.ico`로 다시 만들 수 있어요)
+### 자체 시험
+```bat
+bin\Release\HanaTransfer.exe --selftest test-out
+```
+`test-out\selftest.log`에 결과가 남아요.
 
 ## 릴리스
-`VERSION` 파일의 버전을 올려 main에 올리면 GitHub Actions가 빌드해서 `v버전` 릴리스를 만들어요.
+main에 코드를 올리면 GitHub Actions가 빌드·자체 시험·실행 확인을 하고, `VERSION`의 릴리스가 아직 없으면 만들어요.
+새 버전을 내려면 `VERSION`을 올려요.
+
+## 파일
+- `src/Rules.cs` — 은행 코드표 · 금액 해석 · 원문 해석 · 파일명 규칙
+- `src/MainForm.cs` — 화면
+- `src/Xlsx.cs` — 업로드용 .xlsx 쓰기
+- `src/SelfTest.cs` — 자체 시험
+- `assets/app.ico` — 아이콘 (`assets/make_icon.py transfer assets/app.ico`로 다시 만들 수 있어요)

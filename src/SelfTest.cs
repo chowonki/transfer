@@ -1,0 +1,88 @@
+// HanaTransfer --selftest <결과 폴더> : 규칙·텍스트 해석·엑셀 쓰기를 확인해요. 실패 건수를 종료 코드로 돌려줘요.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+
+namespace HanaTransfer
+{
+    static class SelfTest
+    {
+        static readonly StringBuilder Log = new StringBuilder();
+        static int failures;
+
+        static void Expect(bool ok, string what)
+        {
+            Log.AppendLine((ok ? "ok   " : "FAIL ") + what);
+            if (!ok) failures++;
+        }
+        static void Eq(object actual, object expected, string what)
+        {
+            bool ok = Equals(actual, expected);
+            Expect(ok, ok ? what : $"{what} (값 {actual}, 기대 {expected})");
+        }
+
+        public static int Run(string outDir)
+        {
+            Directory.CreateDirectory(outDir);
+            try
+            {
+                Eq(Rules.BankNames.Length, Rules.BankCodes.Length, "은행 이름·코드 수");
+                Eq(Rules.CodeOf("카카오뱅크"), "090", "은행 코드");
+                Eq(Rules.BankOf("KB국민은행"), "국민", "은행 별칭");
+                Eq(Rules.BankOf("카뱅"), "카카오뱅크", "은행 줄임말");
+
+                Eq(Rules.ParseAmount("150만"), 1_500_000L, "금액: 150만");
+                Eq(Rules.ParseAmount("1억5천만원"), 150_000_000L, "금액: 1억5천만원");
+                Eq(Rules.ParseAmount("3만5천원"), 35_000L, "금액: 3만5천원");
+                Eq(Rules.ParseAmount("1,500,000"), 1_500_000L, "금액: 쉼표");
+                Eq(Rules.ParseAmount("천만원"), 10_000_000L, "금액: 천만원");
+                Eq(Rules.ParseAmount("35,00원"), 0L, "금액: 쉼표 위치 오류 거절");
+                Eq(Rules.ParseAmount("3.5억"), 0L, "금액: 소수 거절");
+                Eq(Rules.ParseAmount("-35000원"), 0L, "금액: 음수 거절");
+                Eq(Rules.AmountText(1_500_000), "150만원", "금액 글: 만원");
+                Eq(Rules.AmountText(1_234_567), "1,234,567원", "금액 글: 원");
+
+                var items = TextParser.Parse("12가3456 탁송 건\n2026-11-17 14:30\n국민은행\n123-45-678901\n예금주 : 홍길동\n1억 2천만원\n\n"
+                    + "신한 110-123-456789 35만원\n카카오뱅크 3333-01-1234567 1,500,000\n- 하나 123456789012\n금액: 50000");
+                Eq(items.Count, 4, "원문에서 찾은 건수");
+                if (items.Count == 4)
+                {
+                    Expect(items[0].Bank == "국민" && items[0].Account == "12345678901" && items[0].Amount == "120000000" && items[0].Plate == "12가3456", "1건: 국민 · 1억2천만 · 차량번호");
+                    Expect(items[1].Bank == "신한" && items[1].Account == "110123456789" && items[1].Amount == "350000", "2건: 한 줄 형식");
+                    Expect(items[2].Bank == "카카오뱅크" && items[2].Amount == "1500000", "3건: 단위 없는 금액");
+                    Expect(items[3].Bank == "하나" && items[3].Account == "123456789012" && items[3].Amount == "50000", "4건: 다음 줄 금액");
+                }
+                var rows = TextParser.Parse("입금은행\t입금계좌번호\t입금액\t출금통장표시\t입금통장표시\n농협\t3021234567891\t1000000\t34나5678\t홍길동");
+                Expect(rows.Count == 1 && rows[0].Bank == "농협" && rows[0].Plate == "34나5678" && rows[0].InMemo == "홍길동", "엑셀 행 붙여넣기");
+
+                string name = Rules.FileName(new[] { ("12가3456", 150_000_000L), ("12가3456", 0L), ("", 20_000L) }, new DateTime(2026, 12, 8, 9, 5, 0));
+                Eq(name, "하나은행_다계좌이체_20261208_0905_12가3456_15,000만원_번호없음_2만원.xlsx", "파일명 규칙");
+                string many = Rules.FileName(new[] { ("11가1111", 10_000L), ("22가2222", 10_000L), ("33가3333", 10_000L), ("44가4444", 15_000L) }, new DateTime(2026, 12, 8, 9, 5, 0));
+                Eq(many, "하나은행_다계좌이체_20261208_0905_11가1111외3대_총45,000원.xlsx", "파일명: 4대 이상");
+
+                string path = Path.Combine(outDir, "시험.xlsx");
+                Xlsx.Write(path, new List<string[]>
+                {
+                    new[] { "입금은행", "입금계좌번호", "입금액(원)", "출금통장표시", "입금통장표시", "CMS코드" },
+                    new[] { "국민", "0012345678", "100000000", "12가3456", "a<b&c", "" },
+                });
+                using (var zip = ZipFile.OpenRead(path))
+                {
+                    string sheet = new StreamReader(zip.GetEntry("xl/worksheets/sheet1.xml").Open(), Encoding.UTF8).ReadToEnd();
+                    Expect(sheet.Contains("<c r=\"C2\"><v>100000000</v></c>"), "엑셀: 금액은 숫자");
+                    Expect(sheet.Contains("<t>0012345678</t>"), "엑셀: 계좌번호 앞 0 보존");
+                    Expect(sheet.Contains("a&lt;b&amp;c"), "엑셀: 특수문자 처리");
+                    string wb = new StreamReader(zip.GetEntry("xl/workbook.xml").Open(), Encoding.UTF8).ReadToEnd();
+                    Expect(wb.Contains("name=\"이체검토\""), "엑셀: 시트 이름");
+                }
+            }
+            catch (Exception ex) { Expect(false, "예외: " + ex); }
+            Log.AppendLine($"실패 {failures}건");
+            File.WriteAllText(Path.Combine(outDir, "selftest.log"), Log.ToString(), new UTF8Encoding(false));
+            return failures;
+        }
+    }
+}

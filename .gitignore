@@ -2,7 +2,4 @@ bin/
 obj/
 *.user
 .vs/
-x64/
-dist/
-Launcher/payload.bin
-Launcher/version.h
+test-out/
