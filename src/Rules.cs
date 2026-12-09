@@ -317,6 +317,10 @@ namespace HanaTransfer
     {
         public string Bank = "", Account = "", Amount = "", Plate = "";
         public string OutMemo, InMemo;   // null이면 차량번호로 채워요
+        // 차량번호를 정하는 데 쓰는 위치: 문단(빈 줄로 나뉨)·줄 번호, 같은 줄에 있던 차량번호
+        public int Para, FirstLine = -1, LastLine = -1;
+        public string SamePlate = "";
+        public bool FromTable;
         public bool Empty => Bank.Length == 0 && Account.Length == 0 && Amount.Length == 0;
         public bool HasKey => Bank.Length > 0 || Account.Length > 0;
     }
@@ -351,11 +355,42 @@ namespace HanaTransfer
             return parts.Count(p => SureAccounts(p) > 0) >= 2 ? parts : new List<string> { line };
         }
 
-        static void Flush(Item cur, string lastPlate, List<Item> list)
+        static void Flush(Item cur, List<Item> list)
         {
-            if (!cur.HasKey) return;   // 금액만 있는 줄은 건으로 만들지 않아요
-            if (cur.Plate.Length == 0) cur.Plate = lastPlate;
-            list.Add(cur);
+            if (cur.HasKey) list.Add(cur);   // 금액만 있는 줄은 건으로 만들지 않아요
+        }
+
+        // 차량번호 정하기
+        //  1) 같은 줄에 있으면 그 번호
+        //  2) 글 전체에 차량번호가 하나뿐이면 모든 건에 (한 차량 건을 여러 계좌로 보낼 때)
+        //  3) 같은 문단 안: 번호가 건보다 먼저 나오는 글이면 바로 위 번호, 건이 먼저 나오는 글이면 바로 아래 번호
+        //  4) 번호만 있는 문단(제목) 아래 문단들은 그 번호
+        //  5) 정할 수 없으면 비워 둬요 (표에서 "차량번호 없음"으로 보여 줘요)
+        static void AssignPlates(List<Item> items, List<(int Para, int Line, string Plate)> plates)
+        {
+            var distinct = plates.Select(p => p.Plate).Distinct().ToList();
+            var parasWithItems = new HashSet<int>(items.Where(i => !i.FromTable).Select(i => i.Para));
+            foreach (var it in items)
+            {
+                if (it.FromTable || it.Plate.Length > 0) continue;
+                if (it.SamePlate.Length > 0) { it.Plate = it.SamePlate; continue; }
+                if (distinct.Count == 0) continue;
+                if (distinct.Count == 1) { it.Plate = distinct[0]; continue; }
+
+                var inPara = plates.Where(p => p.Para == it.Para).OrderBy(p => p.Line).ToList();
+                if (inPara.Count > 0)
+                {
+                    int firstItem = items.Where(i => !i.FromTable && i.Para == it.Para).Min(i => i.FirstLine);
+                    bool platesAfter = firstItem < inPara[0].Line;
+                    var hit = platesAfter
+                        ? inPara.Where(p => p.Line >= it.FirstLine).Select(p => p.Plate).FirstOrDefault()
+                        : inPara.Where(p => p.Line <= it.LastLine).Select(p => p.Plate).LastOrDefault();
+                    it.Plate = hit ?? "";
+                    continue;
+                }
+                var header = plates.Where(p => p.Para < it.Para).OrderBy(p => p.Line).LastOrDefault();
+                if (header.Plate != null && !parasWithItems.Contains(header.Para)) it.Plate = header.Plate;
+            }
         }
 
         // 엑셀에서 복사한 행(탭 구분) 또는 Slack·메모 원문을 읽어요.
@@ -364,16 +399,19 @@ namespace HanaTransfer
             var list = new List<Item>();
             if (string.IsNullOrEmpty(text)) return list;
             var cur = new Item();
-            string lastPlate = "";
+            var plates = new List<(int Para, int Line, string Plate)>();
+            int lineNo = -1, para = 0;
 
             foreach (string rawLine in Rules.NormalizeText(text).Replace("\r", "").Split('\n').SelectMany(SplitMulti))
             {
+                lineNo++;
+                if (rawLine.Trim().Length == 0) { para++; continue; }
                 if (rawLine.Contains("\t"))                         // 표 형식
                 {
-                    Flush(cur, lastPlate, list); cur = new Item();
+                    Flush(cur, list); cur = new Item();
                     string[] c = rawLine.Split('\t');
                     if (c[0].Contains("입금은행") || c[0].Contains("은행명") || !Regex.IsMatch(rawLine, "[0-9]")) continue;   // 머리글
-                    var it = new Item();
+                    var it = new Item { FromTable = true, Para = para, FirstLine = lineNo, LastLine = lineNo };
                     string b = c[0].Trim();
                     it.Bank = Rules.IsBankName(b) ? b : Rules.BankOf(b);
                     if (c.Length > 1) it.Account = c[1].Trim();
@@ -395,7 +433,7 @@ namespace HanaTransfer
 
                 string rest = l;
                 string plate = Rules.FindPlate(l);
-                if (plate.Length > 0) { lastPlate = plate; rest = Rules.PlateFind.Replace(rest, " "); }
+                if (plate.Length > 0) { plates.Add((para, lineNo, plate)); rest = Rules.PlateFind.Replace(rest, " "); }
 
                 string bankHere = Rules.BankOf(rest);
                 if (NotAccountLine.IsMatch(rest) && bankHere.Length == 0 && !rest.Contains("계좌")) continue;
@@ -410,23 +448,33 @@ namespace HanaTransfer
                 // 이미 채운 칸이 또 나오면 다음 건이에요 (계좌 다음 줄에 은행이 와도 같은 건으로 봐요).
                 if ((bank.Length > 0 && cur.Bank.Length > 0) || (acc.Length > 0 && cur.Account.Length > 0))
                 {
-                    Flush(cur, lastPlate, list); cur = new Item();
+                    Flush(cur, list); cur = new Item();
                 }
-                if (bank.Length > 0) cur.Bank = bank;
-                if (acc.Length > 0) cur.Account = acc;
+                bool touched = false;
+                if (bank.Length > 0) { cur.Bank = bank; touched = true; }
+                if (acc.Length > 0) { cur.Account = acc; touched = true; }
 
                 long a = Rules.ParseAmount(rest);
                 if (a <= 0 && (bank.Length > 0 || acc.Length > 0)) a = Rules.SingleNumber(rest);
                 bool amountLine = AmountOnly.IsMatch(rest.Trim());
                 if (a > 0 && cur.Amount.Length == 0 && (cur.Bank.Length > 0 || cur.Account.Length > 0 || amountLine))
-                    cur.Amount = a.ToString();
+                {
+                    cur.Amount = a.ToString(); touched = true;
+                }
+                if (touched)
+                {
+                    if (cur.FirstLine < 0) { cur.FirstLine = lineNo; cur.Para = para; }
+                    cur.LastLine = lineNo;
+                    if (plate.Length > 0) cur.SamePlate = plate;
+                }
 
                 if (cur.Bank.Length > 0 && cur.Account.Length > 0 && cur.Amount.Length > 0)
                 {
-                    Flush(cur, lastPlate, list); cur = new Item();
+                    Flush(cur, list); cur = new Item();
                 }
             }
-            Flush(cur, lastPlate, list);
+            Flush(cur, list);
+            AssignPlates(list, plates);
             return list;
         }
     }
