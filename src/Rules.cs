@@ -71,9 +71,21 @@ namespace HanaTransfer
         };
         static readonly List<KeyValuePair<string, string>> Aliases = BuildAliases();
 
+
+        // 증권사 코드 (2xx): 은행으로 보내려던 건 아닌지 검토로 알려 줘요.
+        public static bool IsSecurities(string name) => CodeOf(name).StartsWith("2");
+
         static List<KeyValuePair<string, string>> BuildAliases()
         {
+            // 짧게 쓰면 은행을 뜻하는 이름: 증권사(KB증권·토스증권 등) 코드표 이름보다 먼저 맞춰요.
+            string[] bankFirst =
+            {
+                "KB", "국민", "토스", "토스뱅크", "카카오", "카카오뱅크", "카뱅", "카카오뱅크", "케뱅", "케이뱅크",
+                "NH", "농협", "IBK", "기업", "SC", "SC제일", "BNK", "부산", "IM", "iM뱅크(대구)", "MG", "새마을금고", "KDB", "산업",
+            };
             var list = new List<KeyValuePair<string, string>>();
+            for (int i = 0; i + 1 < bankFirst.Length; i += 2)
+                list.Add(new KeyValuePair<string, string>(bankFirst[i].ToLowerInvariant(), bankFirst[i + 1]));
             for (int i = 0; i + 1 < RawAliases.Length; i += 2)
                 list.Add(new KeyValuePair<string, string>(RawAliases[i].ToLowerInvariant(), RawAliases[i + 1]));
             // 코드표 이름 자체도 그대로 인식 (예: "KB", "토스")
@@ -105,6 +117,8 @@ namespace HanaTransfer
 
         public static bool IsBankName(string s) => s != null && Array.IndexOf(BankNames, s) >= 0;
 
+        static bool IsLatin(char c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+
         public static string CodeOf(string name)
         {
             int i = name == null ? -1 : Array.IndexOf(BankNames, name);
@@ -116,7 +130,13 @@ namespace HanaTransfer
             if (string.IsNullOrWhiteSpace(text)) return "";
             string z = Regex.Replace(text, @"\s", "").ToLowerInvariant();
             foreach (var a in Aliases)
-                if (z.Contains(a.Key)) return a.Value;
+            {
+                int at = z.IndexOf(a.Key, StringComparison.Ordinal);
+                // 영문 별칭(KB, NH, SC, LS 등)은 영어 단어 속 글자(else, img 등)와 헷갈리지 않게 앞뒤가 영문자가 아닐 때만
+                while (at >= 0 && IsLatin(a.Key[0]) && ((at > 0 && IsLatin(z[at - 1])) || (at + a.Key.Length < z.Length && IsLatin(z[at + a.Key.Length]))))
+                    at = z.IndexOf(a.Key, at + 1, StringComparison.Ordinal);
+                if (at >= 0) return a.Value;
+            }
             return "";
         }
 
@@ -148,8 +168,14 @@ namespace HanaTransfer
             if (list.Count == 0)
                 foreach (Match m in SpacedAccountFind.Matches(text))
                 {
-                    string digits = m.Groups[1].Value.Replace(" ", "");
-                    if (digits.Length >= 10 && digits.Length <= 16) list.Add((digits, m.Groups[1].Value, true));
+                    // 뒤에 단위 없는 금액이 붙어도 계좌에 넣지 않게, 3묶음부터 늘려 가며 10~14자리가 되는 곳에서 끊어요.
+                    string[] groups = m.Groups[1].Value.Split(' ');
+                    for (int k = 3; k <= groups.Length; k++)
+                    {
+                        string digits = string.Concat(groups.Take(k));
+                        if (digits.Length > 14) break;
+                        if (digits.Length >= 10) { list.Add((digits, string.Join(" ", groups.Take(k)), true)); break; }
+                    }
                 }
             return list;
         }
@@ -297,11 +323,13 @@ namespace HanaTransfer
 
     static class TextParser
     {
-        static readonly Regex Holder = new Regex(@"(?:예금주명?|받는\s*분|수취인|성명|이름)\s*[:：]?\s*(?:\(주\)|㈜)?[가-힣A-Za-z]{0,20}(?:\(주\)|㈜)?");
+        static readonly Regex Holder = new Regex(@"(?:예금주명?|받는\s*분|수취인|성명|이름)\s*[:：]?\s*(?<name>(?:\(주\)|㈜)?[가-힣A-Za-z]{0,20}(?:\(주\)|㈜)?)");
+        static string RemoveHolder(string line) =>
+            Holder.Replace(line, m => Rules.BankOf(m.Groups["name"].Value).Length > 0 ? " " + m.Groups["name"].Value : " ");
         // 계좌로 읽으면 안 되는 번호가 있는 줄 (은행 이름이 같이 있으면 계좌로 봐요)
-        static readonly Regex NotAccountLine = new Regex(@"연락처|전화|휴대폰|핸드폰|폰번호|HP|tel|사업자|등록번호|주문번호|접수번호|예약번호|차대번호|카드", RegexOptions.IgnoreCase);
+        static readonly Regex NotAccountLine = new Regex(@"연락처|전화|휴대폰|핸드폰|폰번호|\bHP\b|\btel\b|사업자|등록번호|주문번호|접수번호|예약번호|차대번호|카드번호", RegexOptions.IgnoreCase);
         // 주소·장소 줄에서는 은행 이름을 찾지 않아요 (예: "출발지: 부산")
-        static readonly Regex PlaceLine = new Regex(@"출발|도착|주소|위치|픽업|반납|탁송지|지점");
+        static readonly Regex PlaceLine = new Regex(@"출발|도착|주소|위치|픽업|반납|탁송지|지점|단지|공단|로\s*[0-9]|길\s*[0-9]|[시군구동읍면]\s");
         // 금액만 있는 줄 ("50만원", "금액: 500,000원")
         static readonly Regex AmountOnly = new Regex(@"^(?:(?:입금|송금|이체|지급)?(?:금액|액)|합계|총액|비용)?\s*[:：]?\s*₩?\s*[0-9영공일이삼사오육칠팔구십백천만억,\s]+원?(?:정)?$");
 
@@ -309,16 +337,18 @@ namespace HanaTransfer
         {
             s = s.Trim();
             s = Regex.Replace(s, @"^>\s*", "");
-            s = Regex.Replace(s, @"^(?:-\s+|•\s*|\(?[0-9]{1,2}[.)]\s+)", "");
+            s = Regex.Replace(s, @"^(?:[-*]\s+|[•·▶►▪◦]\s*|\(?[0-9]{1,2}[.)]\s+)", "");
             return s.Trim();
         }
 
         // 한 줄에 계좌가 둘 이상이면 '/', '|', ';', ', ' 기준으로 나눠요.
+        static int SureAccounts(string text) => Rules.AccountCandidates(text).Count(c => c.Hyphen || c.Digits.Length >= 10);
+
         static IEnumerable<string> SplitMulti(string line)
         {
-            if (Rules.AccountCandidates(Rules.PlateFind.Replace(line, " ")).Count < 2) return new[] { line };
+            if (line.Contains("\t") || SureAccounts(Rules.PlateFind.Replace(line, " ")) < 2) return new[] { line };
             var parts = Regex.Split(line, @"\s*[/|;]\s*|,\s+|\s{2,}").Where(p => p.Trim().Length > 0).ToList();
-            return parts.Count(p => Rules.AccountCandidates(p).Count > 0) >= 2 ? parts : new List<string> { line };
+            return parts.Count(p => SureAccounts(p) > 0) >= 2 ? parts : new List<string> { line };
         }
 
         static void Flush(Item cur, string lastPlate, List<Item> list)
@@ -342,7 +372,7 @@ namespace HanaTransfer
                 {
                     Flush(cur, lastPlate, list); cur = new Item();
                     string[] c = rawLine.Split('\t');
-                    if (c[0].Contains("입금은행") || c[0].Contains("은행명")) continue;   // 머리글
+                    if (c[0].Contains("입금은행") || c[0].Contains("은행명") || !Regex.IsMatch(rawLine, "[0-9]")) continue;   // 머리글
                     var it = new Item();
                     string b = c[0].Trim();
                     it.Bank = Rules.IsBankName(b) ? b : Rules.BankOf(b);
@@ -359,7 +389,7 @@ namespace HanaTransfer
                 string l = CleanLine(rawLine);
                 if (l.Length == 0) continue;
                 if (Regex.IsMatch(l, @"https?://|www\.", RegexOptions.IgnoreCase)) continue;
-                l = Holder.Replace(l, " ").Trim();   // 예금주 이름은 빼고 같은 줄의 은행·계좌·금액은 읽어요
+                l = RemoveHolder(l).Trim();   // 예금주 이름은 빼고 같은 줄의 은행·계좌·금액은 읽어요
                 if (l.Length == 0) continue;
                 if (Regex.IsMatch(l, @"^(?:총\s*)?(?:합계|총액|총\s*금액|총\s*[0-9]+\s*건)")) continue;   // 합계 줄은 어느 건의 금액도 아니에요
 
@@ -370,9 +400,12 @@ namespace HanaTransfer
                 string bankHere = Rules.BankOf(rest);
                 if (NotAccountLine.IsMatch(rest) && bankHere.Length == 0 && !rest.Contains("계좌")) continue;
 
-                string acc = Rules.FindAccount(rest, out string matched);
+                bool numberOnly = Regex.IsMatch(rest.Trim(), "^[0-9][0-9,]*\\s*원?$");
+                string matched = "";
+                string acc = numberOnly && cur.Account.Length > 0 && cur.Amount.Length == 0 ? "" : Rules.FindAccount(rest, out matched);
                 if (acc.Length > 0) rest = rest.Replace(matched, " ");
-                string bank = rest.Length < 35 && (acc.Length > 0 || !PlaceLine.IsMatch(rest)) ? Rules.BankOf(rest) : "";
+                bool saysBank = Regex.IsMatch(rest, "은행|뱅크|금고|신협|우체국|증권");
+                string bank = rest.Length < 35 && (acc.Length > 0 || saysBank || !PlaceLine.IsMatch(rest)) ? Rules.BankOf(rest) : "";
 
                 // 이미 채운 칸이 또 나오면 다음 건이에요 (계좌 다음 줄에 은행이 와도 같은 건으로 봐요).
                 if ((bank.Length > 0 && cur.Bank.Length > 0) || (acc.Length > 0 && cur.Account.Length > 0))

@@ -284,6 +284,7 @@ namespace HanaTransfer
                 if (plate.Length == 0 && Cell(r, CIn).Length == 0) reviews.Add("차량번호·메모 없음");
                 else if (plate.Length > 0 && !Rules.PlateFull.IsMatch(plate)) reviews.Add("차량번호 형식");
                 if (Regex.IsMatch(acc, "^01[016789][0-9]{7,8}$")) reviews.Add("휴대폰 번호 모양 계좌");
+                if (Rules.IsSecurities(bank)) reviews.Add("증권사 계좌 · 은행이 맞는지 확인");
 
                 string g = Group(r);
                 bool sameAcc = false, sameAll = false;
