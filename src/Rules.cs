@@ -83,7 +83,22 @@ namespace HanaTransfer
 
         public static readonly Regex PlateFind = new Regex(@"(?<![0-9가-힣])((?:\d{2,3}\s*[가-힣]\s*\d{4})|(?:[가-힣]{2}\s*\d{2}\s*[가-힣]\s*\d{4}))(?![0-9가-힣])");
         public static readonly Regex PlateFull = new Regex(@"^(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}$");
-        static readonly Regex AccountFind = new Regex(@"(?<![\d-])(\d[\d-]{6,}\d)(?![\d-])(?!\s*[원만억천백])");
+        static readonly Regex AccountFind = new Regex(@"(?<![\d-])(\d[\d-]{6,}\d)(?![\d-])(?!\s*[원만억천백])", RegexOptions.ECMAScript);
+        // "3333 01 1234567"처럼 공백으로 나눈 계좌 (하이픈 계좌가 없을 때만)
+        static readonly Regex SpacedAccountFind = new Regex(@"(?<![0-9])([0-9]{2,6}(?: [0-9]{2,8}){2,4})(?![0-9])(?!\s*[원만억천백])", RegexOptions.ECMAScript);
+        static readonly Regex DateDigits = new Regex(@"^(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])$");
+
+        // 붙여넣은 글 정리: 전각 숫자·기호는 반각으로, 여러 가지 하이픈은 '-'로 바꿔요.
+        public static string NormalizeText(string s) =>
+            Regex.Replace((s ?? "").Normalize(NormalizationForm.FormKC), "[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uFE58\uFE63\uFF0D]", "-");
+
+        // 표의 계좌번호 칸 정리: 숫자만 남겨요. 숫자 외 글자가 있으면 그대로 둬서 오류로 보여 줘요.
+        public static string NormalizeAccount(string s)
+        {
+            string t = Regex.Replace(NormalizeText(s), @"[\s-]", "");
+            return Regex.IsMatch(t, "^[0-9]+$") ? t : (s ?? "").Trim();
+        }
+        public static bool IsAccountDigits(string s) => Regex.IsMatch(s ?? "", "^[0-9]{8,16}$");
         const string U = "[0-9영공일이삼사오육칠팔구십백천]+";
         static readonly Regex AmountUnits = new Regex(
             "(" + U + @"\s*억(?:\s*" + U + @"\s*만)?(?:\s*" + U + @"\s*원?)?|" + U + @"\s*만(?:\s*" + U + @"\s*원?)?|" + U + @"\s*원)");
@@ -118,20 +133,35 @@ namespace HanaTransfer
             return found;
         }
 
-        // 8~16자리 계좌번호. 날짜(2026-11-17)·금액(15000000원)은 제외해요.
-        public static string FindAccount(string text, out string matched)
+        // 한 줄의 계좌번호 후보 (8~16자리). 날짜(2026-11-17, 20261209)·금액(15000000원)은 빼요.
+        public static List<(string Digits, string Matched, bool Hyphen)> AccountCandidates(string text)
         {
-            matched = "";
+            var list = new List<(string, string, bool)>();
             foreach (Match m in AccountFind.Matches(text))
             {
                 string v = m.Groups[1].Value;
-                if (Regex.IsMatch(v, @"^(?:19|20)\d{2}-\d{1,2}-\d{1,2}$")) continue;
+                if (Regex.IsMatch(v, "^(?:19|20)[0-9]{2}-[0-9]{1,2}-[0-9]{1,2}$")) continue;
                 string digits = v.Replace("-", "");
-                if (digits.Length < 8 || digits.Length > 16) continue;
-                matched = v;
-                return digits;
+                if (digits.Length < 8 || digits.Length > 16 || DateDigits.IsMatch(digits)) continue;
+                list.Add((digits, v, v.Contains("-")));
             }
-            return "";
+            if (list.Count == 0)
+                foreach (Match m in SpacedAccountFind.Matches(text))
+                {
+                    string digits = m.Groups[1].Value.Replace(" ", "");
+                    if (digits.Length >= 10 && digits.Length <= 16) list.Add((digits, m.Groups[1].Value, true));
+                }
+            return list;
+        }
+
+        // 후보가 여럿이면 하이픈이 있는 것 → 긴 것 순으로 골라요 (단위 없는 금액을 계좌로 읽지 않게).
+        public static string FindAccount(string text, out string matched)
+        {
+            matched = "";
+            var best = AccountCandidates(text).OrderByDescending(c => c.Hyphen).ThenByDescending(c => c.Digits.Length).FirstOrDefault();
+            if (best.Digits == null) return "";
+            matched = best.Matched;
+            return best.Digits;
         }
 
         // "1억 2천만원", "35만", "3만5천원", "1,500,000" → 원 단위 정수. 모르면 0.
@@ -262,21 +292,38 @@ namespace HanaTransfer
         public string Bank = "", Account = "", Amount = "", Plate = "";
         public string OutMemo, InMemo;   // null이면 차량번호로 채워요
         public bool Empty => Bank.Length == 0 && Account.Length == 0 && Amount.Length == 0;
+        public bool HasKey => Bank.Length > 0 || Account.Length > 0;
     }
 
     static class TextParser
     {
+        static readonly Regex Holder = new Regex(@"(?:예금주명?|받는\s*분|수취인|성명|이름)\s*[:：]?\s*(?:\(주\)|㈜)?[가-힣A-Za-z]{0,20}(?:\(주\)|㈜)?");
+        // 계좌로 읽으면 안 되는 번호가 있는 줄 (은행 이름이 같이 있으면 계좌로 봐요)
+        static readonly Regex NotAccountLine = new Regex(@"연락처|전화|휴대폰|핸드폰|폰번호|HP|tel|사업자|등록번호|주문번호|접수번호|예약번호|차대번호|카드", RegexOptions.IgnoreCase);
+        // 주소·장소 줄에서는 은행 이름을 찾지 않아요 (예: "출발지: 부산")
+        static readonly Regex PlaceLine = new Regex(@"출발|도착|주소|위치|픽업|반납|탁송지|지점");
+        // 금액만 있는 줄 ("50만원", "금액: 500,000원")
+        static readonly Regex AmountOnly = new Regex(@"^(?:(?:입금|송금|이체|지급)?(?:금액|액)|합계|총액|비용)?\s*[:：]?\s*₩?\s*[0-9영공일이삼사오육칠팔구십백천만억,\s]+원?(?:정)?$");
+
         static string CleanLine(string s)
         {
             s = s.Trim();
             s = Regex.Replace(s, @"^>\s*", "");
-            s = Regex.Replace(s, @"^(?:[-–]\s+|•\s*)", "");
+            s = Regex.Replace(s, @"^(?:-\s+|•\s*|\(?[0-9]{1,2}[.)]\s+)", "");
             return s.Trim();
+        }
+
+        // 한 줄에 계좌가 둘 이상이면 '/', '|', ';', ', ' 기준으로 나눠요.
+        static IEnumerable<string> SplitMulti(string line)
+        {
+            if (Rules.AccountCandidates(Rules.PlateFind.Replace(line, " ")).Count < 2) return new[] { line };
+            var parts = Regex.Split(line, @"\s*[/|;]\s*|,\s+|\s{2,}").Where(p => p.Trim().Length > 0).ToList();
+            return parts.Count(p => Rules.AccountCandidates(p).Count > 0) >= 2 ? parts : new List<string> { line };
         }
 
         static void Flush(Item cur, string lastPlate, List<Item> list)
         {
-            if (cur.Empty) return;
+            if (!cur.HasKey) return;   // 금액만 있는 줄은 건으로 만들지 않아요
             if (cur.Plate.Length == 0) cur.Plate = lastPlate;
             list.Add(cur);
         }
@@ -289,7 +336,7 @@ namespace HanaTransfer
             var cur = new Item();
             string lastPlate = "";
 
-            foreach (string rawLine in text.Replace("\r", "").Split('\n'))
+            foreach (string rawLine in Rules.NormalizeText(text).Replace("\r", "").Split('\n').SelectMany(SplitMulti))
             {
                 if (rawLine.Contains("\t"))                         // 표 형식
                 {
@@ -312,17 +359,23 @@ namespace HanaTransfer
                 string l = CleanLine(rawLine);
                 if (l.Length == 0) continue;
                 if (Regex.IsMatch(l, @"https?://|www\.", RegexOptions.IgnoreCase)) continue;
-                if (Regex.IsMatch(l, @"^(?:예금주|예금주명|받는\s*분|수취인|성명|이름)\s*[:：]?")) continue;
+                l = Holder.Replace(l, " ").Trim();   // 예금주 이름은 빼고 같은 줄의 은행·계좌·금액은 읽어요
+                if (l.Length == 0) continue;
+                if (Regex.IsMatch(l, @"^(?:총\s*)?(?:합계|총액|총\s*금액|총\s*[0-9]+\s*건)")) continue;   // 합계 줄은 어느 건의 금액도 아니에요
 
                 string rest = l;
                 string plate = Rules.FindPlate(l);
                 if (plate.Length > 0) { lastPlate = plate; rest = Rules.PlateFind.Replace(rest, " "); }
 
+                string bankHere = Rules.BankOf(rest);
+                if (NotAccountLine.IsMatch(rest) && bankHere.Length == 0 && !rest.Contains("계좌")) continue;
+
                 string acc = Rules.FindAccount(rest, out string matched);
                 if (acc.Length > 0) rest = rest.Replace(matched, " ");
-                string bank = rest.Length < 35 ? Rules.BankOf(rest) : "";
+                string bank = rest.Length < 35 && (acc.Length > 0 || !PlaceLine.IsMatch(rest)) ? Rules.BankOf(rest) : "";
 
-                if ((bank.Length > 0 || acc.Length > 0) && cur.Account.Length > 0)   // 다음 건 시작
+                // 이미 채운 칸이 또 나오면 다음 건이에요 (계좌 다음 줄에 은행이 와도 같은 건으로 봐요).
+                if ((bank.Length > 0 && cur.Bank.Length > 0) || (acc.Length > 0 && cur.Account.Length > 0))
                 {
                     Flush(cur, lastPlate, list); cur = new Item();
                 }
@@ -331,7 +384,8 @@ namespace HanaTransfer
 
                 long a = Rules.ParseAmount(rest);
                 if (a <= 0 && (bank.Length > 0 || acc.Length > 0)) a = Rules.SingleNumber(rest);
-                if (a > 0 && cur.Amount.Length == 0 && (cur.Bank.Length > 0 || cur.Account.Length > 0))
+                bool amountLine = AmountOnly.IsMatch(rest.Trim());
+                if (a > 0 && cur.Amount.Length == 0 && (cur.Bank.Length > 0 || cur.Account.Length > 0 || amountLine))
                     cur.Amount = a.ToString();
 
                 if (cur.Bank.Length > 0 && cur.Account.Length > 0 && cur.Amount.Length > 0)

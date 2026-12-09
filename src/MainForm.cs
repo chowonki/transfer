@@ -216,8 +216,7 @@ namespace HanaTransfer
         {
             foreach (DataGridViewRow r in grid.Rows)
             {
-                string digits = Regex.Replace(Cell(r, CAcc), @"[\s-]", "");
-                if (digits.Length > 0 && Regex.IsMatch(digits, @"^\d+$")) SetCell(r, CAcc, digits);
+                SetCell(r, CAcc, Rules.NormalizeAccount(Cell(r, CAcc)));
 
                 long a = Rules.ParseAmount(Cell(r, CAmt));
                 if (a > 0) SetCell(r, CAmt, a.ToString("N0"));
@@ -276,7 +275,7 @@ namespace HanaTransfer
                 long a = Rules.ParseAmount(amtText);
 
                 if (!Rules.IsBankName(bank)) errors.Add("은행 선택");
-                if (!Regex.IsMatch(acc, @"^\d{8,16}$")) errors.Add("계좌번호 확인(숫자 8~16자리)");
+                if (!Rules.IsAccountDigits(acc)) errors.Add("계좌번호 확인(숫자 8~16자리)");
                 if (amtText.Length == 0) errors.Add("금액 없음");
                 else if (a <= 0) errors.Add("금액 형식");
                 else if (a > Rules.Limit) errors.Add("1억 초과 · 나누면 100건 초과");
@@ -284,7 +283,7 @@ namespace HanaTransfer
                 string plate = Cell(r, CPlate);
                 if (plate.Length == 0 && Cell(r, CIn).Length == 0) reviews.Add("차량번호·메모 없음");
                 else if (plate.Length > 0 && !Rules.PlateFull.IsMatch(plate)) reviews.Add("차량번호 형식");
-                if (Regex.IsMatch(acc, @"^01[016789]\d{7,8}$")) reviews.Add("휴대폰 번호 모양 계좌");
+                if (Regex.IsMatch(acc, "^01[016789][0-9]{7,8}$")) reviews.Add("휴대폰 번호 모양 계좌");
 
                 string g = Group(r);
                 bool sameAcc = false, sameAll = false;
