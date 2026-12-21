@@ -103,8 +103,18 @@ namespace HanaTransfer
         // 숫자 뒤에 금액 단위(원·만·억)가 오면 계좌가 아니라 금액이에요. 단, "원석"·"만수"처럼 이름이 이어지면 계좌예요.
         const string NotAmountAfter = @"(?!\s*[원만억](?:[^가-힣]|$|[정입이요씩을은짜만원으에도까임의가]))";
         static readonly Regex AccountFind = new Regex(@"(?<![\d-])(\d[\d-]{6,}\d)(?![\d-])" + NotAmountAfter, RegexOptions.ECMAScript);
-        // "3333 01 1234567"처럼 공백으로 나눈 계좌 (하이픈 계좌가 없을 때만)
-        static readonly Regex SpacedAccountFind = new Regex(@"(?<![0-9])([0-9]{2,6}(?: [0-9]{2,8}){2,4})(?![0-9])" + NotAmountAfter, RegexOptions.ECMAScript);
+        // "3333 01 1234567"처럼 공백으로 나눈 계좌 (하이픈 계좌가 없을 때만). 새마을금고처럼 끝 묶음이 한 자리일 수도 있어요.
+        // 날짜·시각·전화번호(12/9, 14:30, 010-…)나 쉼표 금액(1,500,000)의 앞 숫자는 묶음으로 넣지 않아요.
+        static readonly Regex SpacedAccountFind = new Regex(@"(?<![0-9])([0-9]{2,6}(?: [0-9]{2,8}){2,4}(?: [0-9])?)(?![0-9]|[-/:.,][0-9])" + NotAmountAfter, RegexOptions.ECMAScript);
+        // 은행 계좌번호를 띄어 쓴 묶음 모양 (하이픈 자리 그대로). 이 모양과 맞으면 10자리가 넘어도 끝 묶음까지 계좌로 봐요.
+        //  3-2-6(국민·SC) 3-3-6(신한·케이·신협) 6-2-6(국민·농협·우체국) 4-3-6(우리) 3-6-5(하나) 3-4-4-2(농협·부산)
+        //  3-6-2-3(기업) 4-2-7(카카오뱅크) 4-4-4(토스뱅크) 4-4-4-1(새마을금고) 3-2-6-1(대구·수협) 3-2-7(경남)
+        static readonly HashSet<string> SpacedAccountShapes = new HashSet<string>
+        {
+            "3-2-6", "3-3-6", "6-2-6", "4-3-6", "3-6-5", "3-4-4-2", "3-6-2-3", "4-2-7", "4-4-4", "4-4-4-1", "3-2-6-1", "3-2-7",
+        };
+        // 계좌 끝 묶음 뒤가 금액·대수면 그 묶음은 계좌가 아니에요 ("… 150 000원", "… 3대")
+        static readonly Regex SpacedTailNotAccount = new Regex(@"^[1-9][0-9]{0,2}(?: [0-9]{3})+\s*[원만억천]|^[0-9]+\s*[원만억천]|^[0-9]+\s*(?:대|건|번|차|명|개|일|시|분|월|년|호|층|동|박|회|톤|키로)(?![가-힣])|^[0-9]+\s*(?:km|%)", RegexOptions.IgnoreCase);
         static readonly Regex DateDigits = new Regex(@"^(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])$");
 
         // 붙여넣은 글 정리: 전각 숫자·기호는 반각으로, 여러 가지 하이픈은 '-'로 바꿔요.
@@ -291,7 +301,21 @@ namespace HanaTransfer
                 foreach (Match m in SpacedAccountFind.Matches(text))
                 {
                     // 뒤에 단위 없는 금액이 붙어도 계좌에 넣지 않게, 3묶음부터 늘려 가며 10~14자리가 되는 곳에서 끊어요.
+                    // 단, 묶음 모양이 은행 계좌 모양이면 끝 묶음까지 넣어요 ("352 1234 5678 03" → 13자리, 끝의 03이 빠지지 않게).
                     string[] groups = m.Groups[1].Value.Split(' ');
+                    int shaped = 0;
+                    for (int k = 3; k <= groups.Length; k++)
+                    {
+                        int groupAt = m.Groups[1].Index + string.Join(" ", groups.Take(k - 1)).Length + 1;   // k번째 묶음의 위치
+                        if (k > 3 && SpacedTailNotAccount.IsMatch(text.Substring(groupAt))) break;
+                        if (SpacedAccountShapes.Contains(string.Join("-", groups.Take(k).Select(g => g.Length)))) shaped = k;
+                    }
+                    if (shaped > 0)
+                    {
+                        string v = string.Join(" ", groups.Take(shaped)), digits = v.Replace(" ", "");
+                        if (!LatinIdPrefix(text, m.Groups[1].Index)) list.Add((digits, v, true, IsWeak(v, digits), m.Groups[1].Index));
+                        continue;
+                    }
                     for (int k = 3; k <= groups.Length; k++)
                     {
                         string digits = string.Concat(groups.Take(k));
