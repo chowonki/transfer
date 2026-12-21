@@ -103,8 +103,18 @@ namespace HanaTransfer
         // 숫자 뒤에 금액 단위(원·만·억)가 오면 계좌가 아니라 금액이에요. 단, "원석"·"만수"처럼 이름이 이어지면 계좌예요.
         const string NotAmountAfter = @"(?!\s*[원만억](?:[^가-힣]|$|[정입이요씩을은짜만원으에도까임의가]))";
         static readonly Regex AccountFind = new Regex(@"(?<![\d-])(\d[\d-]{6,}\d)(?![\d-])" + NotAmountAfter, RegexOptions.ECMAScript);
-        // "3333 01 1234567"처럼 공백으로 나눈 계좌 (하이픈 계좌가 없을 때만)
-        static readonly Regex SpacedAccountFind = new Regex(@"(?<![0-9])([0-9]{2,6}(?: [0-9]{2,8}){2,4})(?![0-9])" + NotAmountAfter, RegexOptions.ECMAScript);
+        // "3333 01 1234567"처럼 공백으로 나눈 계좌 (하이픈 계좌가 없을 때만). 새마을금고처럼 끝 묶음이 한 자리일 수도 있어요.
+        // 날짜·시각·전화번호(12/9, 14:30, 010-…)나 쉼표 금액(1,500,000)의 앞 숫자는 묶음으로 넣지 않아요.
+        static readonly Regex SpacedAccountFind = new Regex(@"(?<![0-9])([0-9]{2,6}(?: [0-9]{2,8}){2,4}(?: [0-9])?)(?![0-9]|[-/:.,][0-9])" + NotAmountAfter, RegexOptions.ECMAScript);
+        // 은행 계좌번호를 띄어 쓴 묶음 모양 (하이픈 자리 그대로). 이 모양과 맞으면 10자리가 넘어도 끝 묶음까지 계좌로 봐요.
+        //  3-2-6(국민·SC) 3-3-6(신한·케이·신협) 6-2-6(국민·농협·우체국) 4-3-6(우리) 3-6-5(하나) 3-4-4-2(농협·부산)
+        //  3-6-2-3(기업) 4-2-7(카카오뱅크) 4-4-4(토스뱅크) 4-4-4-1(새마을금고) 3-2-6-1(대구·수협) 3-2-7(경남)
+        static readonly HashSet<string> SpacedAccountShapes = new HashSet<string>
+        {
+            "3-2-6", "3-3-6", "6-2-6", "4-3-6", "3-6-5", "3-4-4-2", "3-6-2-3", "4-2-7", "4-4-4", "4-4-4-1", "3-2-6-1", "3-2-7",
+        };
+        // 계좌 끝 묶음 뒤가 금액·대수면 그 묶음은 계좌가 아니에요 ("… 150 000원", "… 3대")
+        static readonly Regex SpacedTailNotAccount = new Regex(@"^[1-9][0-9]{0,2}(?: [0-9]{3})+\s*[원만억천]|^[0-9]+\s*[원만억천]|^[0-9]+\s*(?:대|건|번|차|명|개|일|시|분|월|년|호|층|동|박|회|톤|키로)(?![가-힣])|^[0-9]+\s*(?:km|%)", RegexOptions.IgnoreCase);
         static readonly Regex DateDigits = new Regex(@"^(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])$");
 
         // 붙여넣은 글 정리: 전각 숫자·기호는 반각으로, 여러 가지 하이픈은 '-'로 바꿔요.
@@ -275,6 +285,46 @@ namespace HanaTransfer
             return !Aliases.Any(a => a.Key == word);
         }
 
+        // 계좌 바로 앞·뒤에 띄어 쓴 0만 있는 묶음("000 2072212345670", "207 22 1234567 000")은 계좌의 일부예요 (경남은행 등).
+        // 뒤 묶음 다음에 금액 단위가 오면("… 000원") 붙이지 않아요. 합쳐서 16자리를 넘으면 붙이지 않아요.
+        static readonly Regex ZeroGroup = new Regex("^0{1,4}$");
+        static readonly Regex ZeroGroupBefore = new Regex(@"(?<![0-9-])0{1,4} $");
+        static readonly Regex ZeroGroupAfter = new Regex(@"^ 0{1,4}(?![0-9])(?!\s*[원만억천])");
+        static (string V, int At) WithZeroGroups(string text, string v, int at)
+        {
+            int digits = Regex.Replace(v, "[ -]", "").Length;
+            var b = ZeroGroupBefore.Match(text.Substring(0, at));
+            if (b.Success && digits + b.Length - 1 <= 16) { v = b.Value + v; at = b.Index; digits += b.Length - 1; }
+            var a = ZeroGroupAfter.Match(text.Substring(at + v.Length));
+            if (a.Success && digits + a.Length - 1 <= 16) v += a.Value;
+            return (v, at);
+        }
+
+        // 공백 계좌의 묶음 수: 은행 계좌 모양과 맞는 가장 긴 묶음 수 (없으면 0). 끝 묶음 뒤가 금액·대수면 거기서 멈춰요.
+        static int ShapedTake(string text, string[] groups, int start)
+        {
+            int take = 0;
+            for (int k = 3; k <= groups.Length; k++)
+            {
+                int groupAt = start + string.Join(" ", groups.Take(k - 1)).Length + 1;   // k번째 묶음의 위치
+                if (k > 3 && SpacedTailNotAccount.IsMatch(text.Substring(groupAt))) break;
+                if (SpacedAccountShapes.Contains(string.Join("-", groups.Take(k).Select(g => g.Length)))) take = k;
+            }
+            return take;
+        }
+
+        // 모양을 모르는 공백 계좌: 3묶음부터 늘려 가며 10~14자리가 되는 곳에서 끊어요 (뒤의 단위 없는 금액을 넣지 않게).
+        static int PlainTake(string[] groups)
+        {
+            for (int k = 3; k <= groups.Length; k++)
+            {
+                int n = string.Concat(groups.Take(k)).Length;
+                if (n > 14) return 0;
+                if (n >= 10) return k;
+            }
+            return 0;
+        }
+
         // 한 줄의 계좌번호 후보 (8~16자리). 날짜(2026-11-17, 20261209)·금액(15000000원)은 빼요. At은 줄에서의 위치예요.
         public static List<(string Digits, string Matched, bool Hyphen, bool Weak, int At)> AccountCandidates(string text)
         {
@@ -285,24 +335,31 @@ namespace HanaTransfer
                 if (Regex.IsMatch(v, "^(?:19|20)[0-9]{2}-[0-9]{1,2}-[0-9]{1,2}$")) continue;
                 string digits = v.Replace("-", "");
                 if (digits.Length < 8 || digits.Length > 16 || DateDigits.IsMatch(digits) || LatinIdPrefix(text, m.Groups[1].Index)) continue;
-                list.Add((digits, v, v.Contains("-"), IsWeak(v, digits), m.Groups[1].Index));
+                var z = WithZeroGroups(text, v, m.Groups[1].Index);
+                list.Add((Regex.Replace(z.V, "[ -]", ""), z.V, v.Contains("-"), IsWeak(v, digits), z.At));
             }
             if (!list.Any(c => !c.Item4))   // 계좌다운 하이픈 번호가 없을 때만 (전화번호만 있어도 찾아봐요)
                 foreach (Match m in SpacedAccountFind.Matches(text))
                 {
-                    // 뒤에 단위 없는 금액이 붙어도 계좌에 넣지 않게, 3묶음부터 늘려 가며 10~14자리가 되는 곳에서 끊어요.
-                    string[] groups = m.Groups[1].Value.Split(' ');
-                    for (int k = 3; k <= groups.Length; k++)
+                    // 은행 계좌 모양이면 끝 묶음까지 넣어요 ("352 1234 5678 03" → 13자리, 끝의 03이 빠지지 않게).
+                    // 맨 앞이 0만 있는 묶음이면("000 207 22 1234567") 그 묶음을 뺀 모양도 봐요. 뺀 묶음은 아래에서 다시 붙여요.
+                    //  모양 → (맨 앞 0 묶음을 뺀) 모양 → 10~14자리 → (뺀) 10~14자리 순으로 골라요.
+                    string[] all = m.Groups[1].Value.Split(' ');
+                    bool canSkip = all.Length >= 4 && ZeroGroup.IsMatch(all[0]);
+                    string[] groups = all;
+                    int start = m.Groups[1].Index, take = 0;
+                    for (int pass = 0; pass < 4 && take == 0; pass++)
                     {
-                        string digits = string.Concat(groups.Take(k));
-                        if (digits.Length > 14) break;
-                        if (digits.Length >= 10)
-                        {
-                            string v = string.Join(" ", groups.Take(k));
-                            if (!LatinIdPrefix(text, m.Groups[1].Index)) list.Add((digits, v, true, IsWeak(v, digits), m.Groups[1].Index));
-                            break;
-                        }
+                        bool skip = pass % 2 == 1;
+                        if (skip && !canSkip) continue;
+                        groups = skip ? all.Skip(1).ToArray() : all;
+                        start = m.Groups[1].Index + (skip ? all[0].Length + 1 : 0);
+                        take = pass < 2 ? ShapedTake(text, groups, start) : PlainTake(groups);
                     }
+                    if (take == 0 || LatinIdPrefix(text, start)) continue;
+                    string sv = string.Join(" ", groups.Take(take)), sd = sv.Replace(" ", "");
+                    var sz = WithZeroGroups(text, sv, start);
+                    list.Add((sz.V.Replace(" ", ""), sz.V, true, IsWeak(sv, sd), sz.At));
                 }
             return list;
         }
