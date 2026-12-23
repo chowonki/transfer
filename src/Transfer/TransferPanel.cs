@@ -1,4 +1,4 @@
-// 하나은행 이체파일 생성기 화면
+// 하나은행 이체파일 화면 (WorkTool의 한 탭)
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -10,7 +10,7 @@ using System.Windows.Forms;
 
 namespace HanaTransfer
 {
-    sealed class MainForm : Form
+    sealed class TransferPanel : UserControl
     {
         const int CNo = 0, CBank = 1, CAcc = 2, CAmt = 3, CPlate = 4, COut = 5, CIn = 6, CState = 7;
 
@@ -23,20 +23,14 @@ namespace HanaTransfer
         int groupSeq, errorCount, reviewCount;
         readonly Dictionary<string, DateTime> history = Store.LoadHistory();
 
-        public MainForm()
+        public TransferPanel()
         {
-            Text = "하나은행 이체파일 생성기";
+            Text = "하나은행 이체파일";   // 알림 창 제목으로 써요
             Font = new Font("맑은 고딕", 9.75f);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(1100, 700);
-            MinimumSize = new Size(820, 520);
-            StartPosition = FormStartPosition.CenterScreen;
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
+            Dock = DockStyle.Fill;
             BuildGrid();
             BuildLayout();
             UpdateSummary();
-            Shown += (s, e) => OfferRestore();
-            FormClosing += OnFormClosing;
         }
 
         // ───────────── 작업 보관·복원 ─────────────
@@ -46,7 +40,8 @@ namespace HanaTransfer
             OutMemo = Cell(r, COut), InMemo = Cell(r, CIn), Group = Group(r),
         }).ToList();
 
-        void OfferRestore()
+        // 프로그램을 열 때 한 번 불러요.
+        public void OfferRestore()
         {
             var rows = Store.LoadWork();
             if (rows.Count == 0) return;
@@ -71,15 +66,17 @@ namespace HanaTransfer
             summary.Text += "  ·  이전 작업을 불러왔어요.";
         }
 
-        void OnFormClosing(object sender, FormClosingEventArgs e)
+        // 닫기 전에 물어봐요. 닫아도 되면 true.
+        public bool HasUnsavedWork { get { grid.EndEdit(); return dirty && grid.Rows.Count > 0; } }
+
+        public bool ConfirmClose()
         {
-            grid.EndEdit();
-            if (!dirty || grid.Rows.Count == 0) return;
+            if (!HasUnsavedWork) return true;
             if (MessageBox.Show(this, $"엑셀로 저장하지 않은 이체 {grid.Rows.Count}건이 있어요. 닫을까요?\r\n\r\n다음에 열면 이어서 할 수 있어요.", Text,
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
-                e.Cancel = true;
-            else
-                Store.SaveWork(CurrentWork());
+                return false;
+            Store.SaveWork(CurrentWork());
+            return true;
         }
 
         // ───────────── 화면 구성 ─────────────
@@ -128,7 +125,7 @@ namespace HanaTransfer
             bar.Controls.Add(save);
 
             // 3) 아래 요약
-            var status = new StatusStrip();
+            var status = new StatusStrip { SizingGrip = false };
             summary = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
             status.Items.Add(summary);
 
@@ -176,6 +173,8 @@ namespace HanaTransfer
                 if (grid.IsCurrentCellDirty && grid.CurrentCell?.ColumnIndex == CBank)
                     grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
             };
+            // 은행을 고른 직후에는 아직 편집 중이라 검사가 미뤄져요. 편집이 끝나면 다시 검사해요.
+            grid.CellEndEdit += (s, e) => ScheduleRefresh();
             grid.DataError += (s, e) => e.ThrowException = false;
             grid.KeyDown += OnGridKeyDown;
         }
