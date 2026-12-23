@@ -1,4 +1,4 @@
-// HanaTransfer --selftest <결과 폴더> : 규칙·텍스트 해석·엑셀 쓰기를 확인해요. 실패 건수를 종료 코드로 돌려줘요.
+// 이체파일 자체 시험 (WorkTool --selftest 에서 불러요): 규칙·텍스트 해석·엑셀 쓰기를 확인해요. 실패 건수를 종료 코드로 돌려줘요.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -42,6 +42,29 @@ namespace HanaTransfer
                 Eq(Rules.ParseAmount("35,00원"), 0L, "금액: 쉼표 위치 오류 거절");
                 Eq(Rules.ParseAmount("3.5억"), 0L, "금액: 소수 거절");
                 Eq(Rules.ParseAmount("-35000원"), 0L, "금액: 음수 거절");
+                // 금액 뒤의 다른 말·숫자를 금액에 붙이지 않아요.
+                Eq(Rules.ParseAmount("50만 2대"), 500_000L, "금액: 50만 2대 → 대수는 금액이 아님");
+                Eq(Rules.ParseAmount("35만 이체 부탁드립니다"), 350_000L, "금액: 35만 이체 → '이'는 금액이 아님");
+                Eq(Rules.ParseAmount("15만이에요"), 150_000L, "금액: 15만이에요");
+                Eq(Rules.ParseAmount("20만 오늘 입금"), 200_000L, "금액: 20만 오늘");
+                Eq(Rules.ParseAmount("30만 삼성동 출발"), 300_000L, "금액: 30만 삼성동");
+                Eq(Rules.ParseAmount("3만5천"), 35_000L, "금액: 3만5천");
+                Eq(Rules.ParseAmount("15만 5천입니다"), 155_000L, "금액: 15만 5천입니다");
+                Eq(Rules.ParseAmount("3만 5000원"), 35_000L, "금액: 3만 5000원");
+                Eq(Rules.ParseAmount("12만3천4백원"), 123_400L, "금액: 12만3천4백원");
+                Eq(Rules.ParseAmount("1억 2천만 5천원"), 120_005_000L, "금액: 1억 2천만 5천원");
+                Eq(Rules.ParseAmount("15만 1234 차량"), 0L, "금액: 15만 1234 → 짐작하지 않음");
+                Eq(Rules.ParseAmount("3만 5000"), 0L, "금액: 3만 5000 → 짐작하지 않음");
+                Eq(Rules.ParseAmount("5만 이천 도착"), 0L, "금액: 5만 이천 → 짐작하지 않음");
+                Eq(Rules.ParseAmount("1억5천"), 0L, "금액: 1억5천 → 짐작하지 않음");
+                Eq(Rules.ParseAmount("1억 5천원"), 100_005_000L, "금액: 1억 5천원");
+                Eq(Rules.ParseAmount("2억"), 200_000_000L, "금액: 2억");
+                Eq(string.Join("|", TextParser.Parse("국민 123456-78-901234 홍길동 50만 2대").Select(i => $"{i.Bank} {i.Account} {i.Amount}")),
+                    "국민 12345678901234 500000", "원문: 50만 2대");
+                Eq(string.Join("|", TextParser.Parse("부산 도착 탁송 110-123-456789 신한은행 홍길동 15만원").Select(i => $"{i.Bank} {i.Account} {i.Amount}")),
+                    "신한 110123456789 150000", "은행: 계좌 앞 지명보다 분명한 은행 이름");
+                Eq(string.Join("|", TextParser.Parse("우리 기사님 계좌 110-123-456789 신한은행 15만원").Select(i => $"{i.Bank} {i.Account} {i.Amount}")),
+                    "신한 110123456789 150000", "은행: 계좌 앞 일반 낱말보다 분명한 은행 이름");
                 Eq(Rules.AmountText(1_500_000), "150만원", "금액 글: 만원");
                 Eq(Rules.AmountText(1_234_567), "1,234,567원", "금액 글: 원");
 

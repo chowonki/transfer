@@ -129,8 +129,16 @@ namespace HanaTransfer
         }
         public static bool IsAccountDigits(string s) => Regex.IsMatch(s ?? "", "^[0-9]{8,16}$");
         const string U = "[0-9영공일이삼사오육칠팔구십백천]+";
+        const string Particles = "원정입이요씩을은짜으에도까임의";
+        // 억·만 뒤의 나머지: '원'으로 끝나거나("3만 5000원"), 숫자로 시작해 천·백·십으로 끝날 때("3만5천")만 금액에 붙여요.
+        // 뒤에 온 다른 말·숫자("50만 2대", "35만 이체")를 금액으로 붙이지 않으려는 거예요.
+        const string Tail = @"(?:\s*" + U + @"\s*원|\s*[0-9]+[0-9천백십]*(?<=[천백십])(?=$|[^0-9가-힣]|[" + Particles + "]))?";
         static readonly Regex AmountUnits = new Regex(
-            "(" + U + @"\s*억(?:\s*" + U + @"\s*만)?(?:\s*" + U + @"\s*원?)?|" + U + @"\s*만(?:\s*" + U + @"\s*원?)?|" + U + @"\s*원)");
+            "(" + U + @"\s*억(?:\s*" + U + @"\s*만)?" + Tail + "|" + U + @"\s*만" + Tail + "|" + U + @"\s*원)");
+        const string CountUnit = @"(?:(?:대|건|번|차|명|개|일|시|분|월|년|호|층|동|박|회|키로)(?![가-힣])|km|%)";
+        // 억·만 바로 뒤에 금액의 나머지인지 알 수 없는 숫자가 남았어요: "15만 1234", "3만 5000", "5만 오천", "5만 이천 도착"
+        static readonly Regex UnclearTail = new Regex(
+            @"^\s*(?:[0-9]+(?!\s*" + CountUnit + @")|[일이삼사오육칠팔구]?[천백십](?:[일이삼사오육칠팔구]?[백십])*(?=$|[^가-힣]|[" + Particles + "]))");
         // 한글 숫자로 시작하는 금액이 낱말 속에 있으면 금액이 아니에요: "신입사원"(사원), "이원희"(이원), "이만수"(이만)
         static List<Match> AmountUnitMatches(string s) =>
             AmountUnits.Matches(s).Cast<Match>().Where(m =>
@@ -138,7 +146,7 @@ namespace HanaTransfer
                 if (char.IsDigit(m.Value[0])) return true;
                 int end = m.Index + m.Length;
                 if (m.Index > 0 && IsHangul(s[m.Index - 1])) return false;
-                return end >= s.Length || !IsHangul(s[end]) || "원정입이요씩을은짜으에도까임의만".IndexOf(s[end]) >= 0;
+                return end >= s.Length || !IsHangul(s[end]) || (Particles + "만").IndexOf(s[end]) >= 0;
             }).ToList();
 
         public static bool IsBankName(string s) => s != null && Array.IndexOf(BankNames, s) >= 0;
@@ -214,6 +222,8 @@ namespace HanaTransfer
             if (found.Count == 0) return "";
             if (accountAt >= 0)
             {
+                // "부산 도착 110-… 신한은행"처럼 분명한 은행 이름이 있으면 지명·일반 낱말과 겹치는 이름은 빼요.
+                if (found.Any(f => f.Clear)) found = found.Where(f => f.Clear).ToList();
                 var before = found.Where(f => f.End <= accountAt).OrderByDescending(f => f.End).ThenByDescending(f => f.KeyLen).ToList();
                 if (before.Count > 0) return before[0].Bank;
                 return found.OrderBy(f => f.Start).ThenByDescending(f => f.KeyLen).First().Bank;
@@ -426,7 +436,12 @@ namespace HanaTransfer
             if (ms.Count != 1) return 0;
 
             string token = Regex.Replace(ms[0].Groups[1].Value, @"\s", "");
-            if (token.EndsWith("원")) token = token.Substring(0, token.Length - 1);
+            bool won = token.EndsWith("원");
+            if (won) token = token.Substring(0, token.Length - 1);
+            // 금액인지 알 수 없는 숫자가 바로 뒤에 남으면 짐작하지 않고 오류로 보여 줘요.
+            if (!won && UnclearTail.IsMatch(s.Substring(ms[0].Index + ms[0].Length))) return 0;
+            // "1억5천"은 1억 5천만일 수도, 1억 5천 원일 수도 있어서 금액으로 보지 않아요 ("1억 5천만", "1억 5천원"으로 써요).
+            if (!won && token.Contains("억") && !token.Contains("만") && !token.EndsWith("억")) return 0;
             long total = 0;
             foreach (var (unit, factor) in new[] { ('억', 100_000_000L), ('만', 10_000L) })
             {
